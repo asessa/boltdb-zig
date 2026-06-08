@@ -349,14 +349,12 @@ pub const DB = struct {
         defer self.mmaplock.unlock();
         const fileInfo = try self.file.stat();
         // ensure the size is at least the minmum size.
-        var size = fileInfo.size;
-        // TODO Delete it
-        // assert(size >= minsz, "the size of file is less than the minsz: {d}, file size: {d}", .{ minsz, size });
+        var size: usize = @intCast(fileInfo.size);
         if (size < minsz) {
             size = minsz;
         }
 
-        size = try self.mmapSize(size);
+        const mapped_size = try self.mmapSize(size);
 
         // Dereference call mmap references before unmmapping.
         if (self.rwtx) |_rwtx| {
@@ -371,9 +369,9 @@ pub const DB = struct {
         }
 
         // Memory-map the data file as a byte slice.
-        self.dataRef = try util.mmap(self.file, size, true);
-        self.datasz = size;
-        assert(self.dataRef.?.len == size, "the size of dataRef is not equal to the size: {d}, dataRef.len: {d}", .{ size, self.dataRef.?.len });
+        self.dataRef = try util.mmap(self.file, @as(u64, mapped_size), true);
+        self.datasz = mapped_size;
+        assert(self.dataRef.?.len == mapped_size, "the size of dataRef is not equal to the size: {d}, dataRef.len: {d}", .{ mapped_size, self.dataRef.?.len });
         // log.info("succeed to init data reference, size: {}", .{size});
         // Save references to the meta pages.
         self.meta0 = if (self.tryPageById(0)) |p| p.meta() else return Error.Invalid;
@@ -427,7 +425,7 @@ pub const DB = struct {
             sz = @as(u64, _maxMapSize);
         }
 
-        return @as(usize, sz);
+        return @as(usize, @intCast(sz));
     }
 
     /// Retrieves ongoing performance stats for the database.
@@ -441,17 +439,16 @@ pub const DB = struct {
     /// tryPageById retrives a page reference from the mmap based on the current page size.
     pub fn tryPageById(self: *const Self, id: consts.PgidType) ?*Page {
         const pos: u64 = id * @as(u64, self.pageSize);
-        if (self.dataRef.?.len < pos) {
+        const start = @as(usize, @intCast(pos));
+        if (self.dataRef.?.len < start) {
             return null;
         }
-        var buf: []u8 = undefined;
-        if (self.dataRef.?.len < (pos + self.pageSize)) {
+        const end = start + self.pageSize;
+        if (self.dataRef.?.len < end) {
             std.log.warn("dataRef.len: {}, pos: {}, pageSize: {}, id: {}", .{ self.dataRef.?.len, pos, self.pageSize, id });
-            // buf = self.dataRef.?[pos..self.dataRef.?.len];
             return null;
-        } else {
-            buf = self.dataRef.?[pos..(pos + self.pageSize)];
         }
+        const buf = self.dataRef.?[start..end];
         const p = Page.init(buf);
         return p;
     }
@@ -460,8 +457,10 @@ pub const DB = struct {
     /// TODO if the page is overflowed?
     pub fn pageById(self: *const Self, id: consts.PgidType) *Page {
         const pos: u64 = id * @as(u64, self.pageSize);
-        assert(self.dataRef.?.len >= (pos + self.pageSize), "dataRef.len: {}, pos: {}, pageSize: {}, id: {}", .{ self.dataRef.?.len, pos, self.pageSize, id });
-        const buf = self.dataRef.?[pos..(pos + self.pageSize)];
+        const start = @as(usize, @intCast(pos));
+        const end = start + self.pageSize;
+        assert(self.dataRef.?.len >= end, "dataRef.len: {}, pos: {}, pageSize: {}, id: {}", .{ self.dataRef.?.len, pos, self.pageSize, id });
+        const buf = self.dataRef.?[start..end];
         // log.debug("==>retrive a page by pgid: {}, buf: {any}", .{ id, buf });
 
         const p = Page.init(buf);
@@ -472,7 +471,9 @@ pub const DB = struct {
     /// Retrives a page reference from a given byte array based on the current page size.
     pub fn pageInBuffer(self: *Self, buffer: []u8, id: consts.PgidType) *page.Page {
         const pos: u64 = id * @as(u64, self.pageSize);
-        const buf = buffer[pos..(pos + self.pageSize)];
+        const start = @as(usize, @intCast(pos));
+        const end = start + self.pageSize;
+        const buf = buffer[start..end];
         return Page.init(buf);
     }
 
@@ -555,10 +556,16 @@ pub const DB = struct {
 
         // Truncate and fsync to ensure file size metadata is flushed.
         // https://github.com/boltdb/bolt/issues/284
+        // Matches bbolt: file.Truncate(sz) then file.Sync() so the file is actually extended on disk.
         if (!self.noGrowSync and !self.readOnly) {
-            if (util.isLinux()) {
-                _ = std.os.linux.fsync(self.file.handle);
-            }
+            self.file.setEndPos(@as(u64, sz)) catch |err| {
+                log.err("grow: setEndPos failed: {}", .{err});
+                return errors.Error.FileIOError;
+            };
+            self.file.sync() catch |err| {
+                log.err("grow: file sync failed: {}", .{err});
+                return errors.Error.FileIOError;
+            };
         }
         log.warn("grow the database from {} to {} bytes", .{ self.filesz, sz });
         self.filesz = sz;
@@ -784,7 +791,19 @@ pub const DB = struct {
         // Merge statistics.
         self.statlock.lock();
         self.stats.openTxN = n;
-        self.stats.txStats.add(&trx.stats);
+        const s = &self.stats.txStats;
+        s.pageCount += trx.stats.pageCount;
+        s.pageAlloc += trx.stats.pageAlloc;
+        s.cursor_count += trx.stats.cursor_count;
+        s.nodeCount += trx.stats.nodeCount;
+        s.nodeDeref += trx.stats.nodeDeref;
+        s.rebalance += trx.stats.rebalance;
+        s.rebalance_time += trx.stats.rebalance_time;
+        s.split += trx.stats.split;
+        s.spill += trx.stats.spill;
+        s.spill_time += trx.stats.spill_time;
+        s.write += trx.stats.write;
+        s.writeTime += trx.stats.writeTime;
         self.statlock.unlock();
     }
 

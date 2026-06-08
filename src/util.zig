@@ -36,9 +36,11 @@ pub inline fn isMacOS() bool {
     return tag.isDarwin();
 }
 
-/// TODO check platform
+/// Max mmap size in bytes. On 32-bit this is limited by usize (e.g. 2^32-1); on 64-bit returns 4GB.
 pub inline fn maxMapSize() usize {
-    return 1 << 32;
+    const limit_64: u64 = 1 << 32;
+    const max_usize_u64: u64 = std.math.maxInt(usize);
+    return @as(usize, @intCast(@min(limit_64, max_usize_u64)));
 }
 
 /// mmap the file to the memory
@@ -47,7 +49,7 @@ pub fn mmap(fp: std.fs.File, fileSize: u64, writeable: bool) ![]u8 {
     if (writeable) {
         port |= std.posix.PROT.WRITE;
     }
-    const ptr = try std.posix.mmap(null, fileSize, port, .{ .TYPE = .SHARED }, fp.handle, 0);
+    const ptr = try std.posix.mmap(null, @as(usize, @intCast(fileSize)), port, .{ .TYPE = .SHARED }, fp.handle, 0);
     return ptr;
 }
 

@@ -157,7 +157,7 @@ pub const Page = struct {
         var elements: [*]PgidType = @ptrCast(firstPtr);
         if (self.count == 0xFFFF) {
             const overflowCount = elements[0..1][0];
-            return elements[0..@as(usize, overflowCount + 1)];
+            return elements[0..@as(usize, @intCast(overflowCount + 1))];
         } else {
             return elements[0..@as(usize, self.count)];
         }

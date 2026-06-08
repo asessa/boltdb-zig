@@ -97,8 +97,8 @@ pub const FreeList = struct {
             return 0;
         }
 
-        var initial: usize = 0;
-        var previd: usize = 0;
+        var initial: PgidType = 0;
+        var previd: PgidType = 0;
         for (self.ids.items, 0..) |id, i| {
             assert(id > 1, "invalid page({}) allocation", .{id});
             // Reset initial page if this is not contigous.
@@ -148,7 +148,10 @@ pub const FreeList = struct {
         assert(p.id > 1, "can not free 0 or 1 page", .{});
         // Free page and all its overflow pages.
         const ids = try self.pending.getOrPutValue(txid, std.array_list.Managed(PgidType).init(self.allocator));
-        for (p.id..(p.id + p.overflow + 1)) |id| {
+        const start = @as(usize, @intCast(p.id));
+        const end = @as(usize, @intCast(p.id + p.overflow + 1));
+        for (start..end) |id_usize| {
+            const id = @as(PgidType, id_usize);
             // Add to the freelist and cache.
             try self.cache.putNoClobber(id, true);
             try ids.value_ptr.append(id);
@@ -214,7 +217,7 @@ pub const FreeList = struct {
         var idx: usize = 0;
         if (_count == 0xFFFF) {
             idx = 1;
-            _count = p.freelistPageOverWithCountElements().?[0];
+            _count = @as(usize, @intCast(p.freelistPageOverWithCountElements().?[0]));
         }
 
         // Copy the list of page ids from the freelist.

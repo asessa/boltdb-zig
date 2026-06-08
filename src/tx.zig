@@ -303,7 +303,7 @@ pub const TX = struct {
 
         // If the high water mark has moved up then attempt to grow the database.
         if (self.meta.pgid > opgid) {
-            const growSize = @as(usize, (self.meta.pgid + 1)) * self.db.?.pageSize;
+            const growSize = @as(usize, @intCast(self.meta.pgid + 1)) * self.db.?.pageSize;
             _db.grow(growSize) catch |err| {
                 self._rollback();
                 return err;
@@ -492,10 +492,12 @@ pub const TX = struct {
         try self.checkBucket(self.root, "", &reachable, &freed);
 
         // Ensure all pages below high water mark are either reachable or freed.
-        for (0..self.meta.pgid) |i| {
-            const isReachable = reachable.contains(i);
-            if (!isReachable and !freed.contains(i)) {
-                std.log.err("page {}: unreachable unfreed", .{i});
+        const pgid_end = @as(usize, @intCast(self.meta.pgid));
+        for (0..pgid_end) |i| {
+            const pgid = @as(PgidType, i);
+            const isReachable = reachable.contains(pgid);
+            if (!isReachable and !freed.contains(pgid)) {
+                std.log.err("page {}: unreachable unfreed", .{pgid});
                 return Error.NotPassConsistencyCheck;
             }
         }
@@ -614,7 +616,19 @@ pub const TX = struct {
             _db.stats.pendingPageN = freelistPendingN;
             _db.stats.freeAlloc = (freelistFreeN + freelistPendingN) + self.getDB().pageSize;
             _db.stats.freelistInuse = freelistAlloc;
-            _db.stats.txStats.add(&self.stats);
+            const s = &_db.stats.txStats;
+            s.pageCount += self.stats.pageCount;
+            s.pageAlloc += self.stats.pageAlloc;
+            s.cursor_count += self.stats.cursor_count;
+            s.nodeCount += self.stats.nodeCount;
+            s.nodeDeref += self.stats.nodeDeref;
+            s.rebalance += self.stats.rebalance;
+            s.rebalance_time += self.stats.rebalance_time;
+            s.split += self.stats.split;
+            s.spill += self.stats.spill;
+            s.spill_time += self.stats.spill_time;
+            s.write += self.stats.write;
+            s.writeTime += self.stats.writeTime;
             _db.statlock.unlock();
         } else {
             _db.removeTx(self);
@@ -716,7 +730,7 @@ pub const TX = struct {
 
     /// Returns current database size in bytes as seen by this transaction.
     pub fn getSize(self: *const Self) usize {
-        self.db.pageSize * @as(usize, self.meta.txid);
+        return self.getDB().pageSize * @as(usize, @intCast(self.meta.pgid));
     }
 
     /// Allocate a page from the database.
@@ -765,7 +779,7 @@ pub const TxStats = packed struct {
 
     const Self = @This();
 
-    pub fn add(self: *Self, other: *TxStats) void {
+    pub fn add(self: *Self, other: TxStats) void {
         self.pageCount += other.pageCount;
         self.pageAlloc += other.pageAlloc;
         self.cursor_count += other.cursor_count;
